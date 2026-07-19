@@ -245,13 +245,14 @@
         <button class="btn-sm" id="expCsv">CSV 내보내기</button>
         <button class="btn-sm" id="expGeo">GeoJSON</button>
         <button class="btn-sm" id="regeo">정밀 갱신</button>
+        <button class="btn-sm" id="sync">새로고침</button>
         <button class="btn-sm danger" id="clearAll">전체 삭제</button>
       </div>
       <div class="list" id="list"></div>
     </div>
 
     <div class="foot">
-      핀 목록은 기기별로 저장돼요 (다른 기기와 공유되지 않아요).
+      <span id="footTxt">핀 목록은 서버에 저장돼 두 사람이 함께 봐요.</span>
     </div>
   </aside>
 </div>
@@ -278,13 +279,35 @@
   }
 
   var KEY="geopin:pins:v3",PKEY="geopin:pw";
-  var pins=[],seq=1,pw="";
+  var pins=[],pw="",lastSig="";
   var markers={};
   var activeCats=new Set(Object.keys(CATS));
 
-  function save(){try{localStorage.setItem(KEY,JSON.stringify(pins));}catch(e){}}
-  function loadPins(){try{return JSON.parse(localStorage.getItem(KEY))||[];}catch(e){return [];}}
   function headers(){return {'Content-Type':'application/json','X-App-Password':pw};}
+
+  /* 서버에서 핀 목록을 받아 화면을 통째로 다시 그림 */
+  function applyPins(list){
+    Object.keys(markers).forEach(function(k){map.removeLayer(markers[k]);delete markers[k];});
+    pins=(list||[]).slice().sort(function(a,b){return (a.n||0)-(b.n||0);});
+    pins.forEach(addMarker);
+    render();
+  }
+  async function pullPins(fit){
+    try{
+      var r=await fetch('/api/pins',{headers:{'X-App-Password':pw}});
+      if(r.status===401){showLock('비밀번호가 맞지 않아요.');return;}
+      if(!r.ok)return;
+      var d=await r.json();
+      var sig=JSON.stringify((d.pins||[]).map(function(p){return [p.id,p.lat,p.lng,p.precise];}));
+      if(sig===lastSig&&!fit)return;      // 변화 없으면 다시 그리지 않음
+      lastSig=sig;
+      applyPins(d.pins);
+      if(fit&&pins.length){
+        var grp=L.featureGroup(Object.keys(markers).map(function(k){return markers[k];}));
+        try{map.fitBounds(grp.getBounds().pad(0.4),{maxZoom:12});}catch(e){}
+      }
+    }catch(e){}
+  }
 
   var map=L.map('map',{zoomControl:true}).setView([36.4,127.9],7);
   var tileErr=0;
@@ -379,9 +402,11 @@
     renderLegend();
   }
 
-  function removePin(id){
+  async function removePin(id){
     var m=markers[id];if(m){map.removeLayer(m);delete markers[id];}
-    pins=pins.filter(function(p){return p.id!==id;});render();save();
+    pins=pins.filter(function(p){return p.id!==id;});render();
+    try{await fetch('/api/pins/delete',{method:'POST',headers:headers(),body:JSON.stringify({id:id})});}catch(e){}
+    lastSig="";pullPins(false);
   }
   function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 
@@ -401,7 +426,7 @@
     if(!cap){showNote('err','캡션을 붙여넣어 주세요.');return;}
     setLoading(true);
     try{
-      var res=await fetch('/api/extract',{method:'POST',headers:headers(),body:JSON.stringify({caption:cap})});
+      var res=await fetch('/api/extract',{method:'POST',headers:headers(),body:JSON.stringify({caption:cap,link:link})});
       if(res.status===401){showLock('비밀번호가 만료됐어요. 다시 입력해 주세요.');setLoading(false);return;}
       if(!res.ok){
         var er={};try{er=await res.json();}catch(_){}
@@ -409,22 +434,16 @@
         throw new Error(er.detail?('서버 오류: '+er.detail):'요청 실패');
       }
       var data=await res.json();
-      var valid=(data.places||[]).filter(function(o){return typeof o.lat==='number'&&typeof o.lng==='number'&&o.name;});
-      if(!valid.length){showNote('info','이 캡션에서는 장소를 못 찾았어요. 동네·가게 이름이 들어간 문장을 넣어보세요.');setLoading(false);return;}
-      var fresh=[];
-      valid.forEach(function(o){
-        var p={id:'p'+Date.now()+Math.random().toString(36).slice(2,6),n:seq++,
-          name:o.name,area:o.area||'',category:normCat(o.category),desc:o.desc||'',
-          lat:+o.lat,lng:+o.lng,conf:o.confidence||'medium',precise:!!o.precise,placeUrl:o.placeUrl||'',link:link};
-        pins.push(p);fresh.push(p);addMarker(p);
-      });
-      render();save();
+      var fresh=(data.places||[]).filter(function(o){return typeof o.lat==='number'&&typeof o.lng==='number'&&o.name;});
+      if(!fresh.length){showNote('info','이 캡션에서는 장소를 못 찾았어요. 동네·가게 이름이 들어간 문장을 넣어보세요.');setLoading(false);return;}
+      fresh.forEach(function(p){pins.push(p);addMarker(p);});
+      lastSig="";render();
       var grp=L.featureGroup(fresh.map(function(p){return markers[p.id];}));
       try{map.flyToBounds(grp.getBounds().pad(0.4),{maxZoom:14,duration:.9});}catch(_){}
       document.getElementById('cap').value='';
       var refined=fresh.filter(function(p){return p.precise;}).length;
-      showNote('ok','장소 '+fresh.length+'곳을 꽂았어요.'+(refined?(' '+refined+'곳 정밀 좌표.'):''));
-      setTimeout(hideNote,4000);
+      showNote('ok','장소 '+fresh.length+'곳을 꽂았어요.'+(refined?(' '+refined+'곳 정밀 좌표.'):'')+' 상대방 화면에도 곧 보여요.');
+      setTimeout(hideNote,4500);
     }catch(err){showNote('err',err.message||'추출 실패');}
     finally{setLoading(false);}
   }
@@ -436,13 +455,10 @@
     if(!targets.length){showNote('info','정밀 좌표로 바꿀 근사 핀이 없어요.');return;}
     setLoading(true,'정밀 좌표 갱신 중…');
     try{
-      var res=await fetch('/api/geocode',{method:'POST',headers:headers(),
-        body:JSON.stringify({items:targets.map(function(p){return {name:p.name,area:p.area};})})});
-      var data=await res.json();var done=0;
-      (data.results||[]).forEach(function(g,i){
-        if(g&&g.precise){var p=targets[i];p.lat=g.lat;p.lng=g.lng;p.placeUrl=g.placeUrl||'';if(g.area)p.area=g.area;p.precise=true;refreshMarker(p);done++;}
-      });
-      render();save();
+      var res=await fetch('/api/geocode',{method:'POST',headers:headers(),body:JSON.stringify({})});
+      var data=await res.json();
+      lastSig="";applyPins(data.pins);
+      var done=data.updated||0;
       showNote(done?'ok':'info',done?(done+'곳을 정밀 좌표로 갱신했어요.'):'정밀 좌표를 못 받았어요.');setTimeout(hideNote,4000);
     }catch(e){showNote('err','갱신 실패');}
     finally{setLoading(false);}
@@ -465,10 +481,15 @@
       properties:{n:p.n,name:p.name,area:p.area,category:p.category,desc:p.desc,precise:p.precise,confidence:p.conf,link:p.link||''}};})};
     download('geopin_'+Date.now()+'.geojson',JSON.stringify(fc,null,2),'application/geo+json');
   });
-  document.getElementById('clearAll').addEventListener('click',function(){
-    if(!confirm('핀을 전부 삭제할까요? 되돌릴 수 없어요.'))return;
-    Object.keys(markers).forEach(function(k){map.removeLayer(markers[k]);delete markers[k];});
-    pins=[];render();save();
+  document.getElementById('clearAll').addEventListener('click',async function(){
+    if(!confirm('핀을 전부 삭제할까요? 상대방 화면에서도 사라져요.'))return;
+    try{await fetch('/api/pins/clear',{method:'POST',headers:headers()});}catch(e){}
+    lastSig="";pullPins(false);
+  });
+
+  document.getElementById('sync').addEventListener('click',function(){
+    lastSig="";pullPins(true);
+    showNote('ok','최신 핀 목록을 불러왔어요.');setTimeout(hideNote,2000);
   });
 
   /* ---- 비밀번호 잠금 ---- */
@@ -484,7 +505,13 @@
       if(s.needsPassword&&!s.authed){showLock(pw?'비밀번호가 맞지 않아요.':'');return false;}
       hideLock();
       if(!s.hasKey){srvEl.className='srv off';srvTxt.textContent='서버 연결됨 · API 키 없음';}
-      else{srvEl.className='srv on';srvTxt.textContent='서버 연결됨'+(s.kakao?' · 정밀 좌표 ON':'');}
+      else{srvEl.className='srv on';srvTxt.textContent='서버 연결됨'+(s.kakao?' · 정밀 좌표 ON':'')+' · 공유 모드';}
+      var ft=document.getElementById('footTxt');
+      if(ft)ft.textContent=s.durable
+        ? '핀은 서버에 저장돼 두 사람이 같은 목록을 봐요. 20초마다 자동 동기화돼요.'
+        : '핀을 함께 보고 있어요. 다만 DATABASE_URL 미설정이라 재배포 시 초기화될 수 있어요.';
+      await pullPins(true);
+      startPolling();
       return true;
     }catch(e){srvEl.className='srv off';srvTxt.textContent='서버 미연결';return false;}
   }
@@ -495,12 +522,22 @@
   });
   pwInput.addEventListener('keydown',function(e){if(e.key==='Enter')document.getElementById('pwGo').click();});
 
+  var pollTimer=null;
+  function startPolling(){
+    if(pollTimer)return;
+    pollTimer=setInterval(function(){
+      if(document.hidden)return;          // 탭이 숨겨져 있으면 쉬기
+      if(goBtn.disabled)return;           // 추출 중에는 건너뛰기
+      pullPins(false);
+    },20000);
+  }
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden)pullPins(false);  // 탭으로 돌아오면 즉시 갱신
+  });
+
   (function init(){
     try{pw=localStorage.getItem(PKEY)||"";}catch(e){}
-    pins=loadPins();
-    seq=pins.reduce(function(m,p){return Math.max(m,p.n||0);},0)+1;
-    pins.forEach(addMarker);render();
-    if(pins.length){var grp=L.featureGroup(Object.keys(markers).map(function(k){return markers[k];}));try{map.fitBounds(grp.getBounds().pad(0.4),{maxZoom:12});}catch(e){}}
+    render();
     checkStatus();
   })();
 })();

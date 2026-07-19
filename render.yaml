@@ -12,3 +12,5 @@ services:
         sync: false
       - key: KAKAO_REST_KEY
         sync: false
+      - key: DATABASE_URL
+        sync: false
