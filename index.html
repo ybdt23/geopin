@@ -311,8 +311,8 @@
 
   var map=L.map('map',{zoomControl:true}).setView([36.4,127.9],7);
   var tileErr=0;
-  var tiles=L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-    {maxZoom:19,attribution:'&copy; OpenStreetMap &copy; CARTO'}).addTo(map);
+  var tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
   tiles.on('tileerror',function(){if(++tileErr>4)document.getElementById('tileWarn').classList.add('show');});
   tiles.on('load',function(){document.getElementById('tileWarn').classList.remove('show');});
 
